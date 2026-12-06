@@ -1,0 +1,131 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-display: 'Bricolage Grotesque', system-ui, sans-serif;
+    --font-sans: 'Plus Jakarta Sans', system-ui, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  }
+
+  html,
+  body {
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    overflow-x: hidden;
+    overscroll-behavior-y: contain;
+  }
+
+  button,
+  a {
+    touch-action: manipulation;
+  }
+
+  h1,
+  h2,
+  h3,
+  .font-display {
+    font-family: var(--font-display);
+  }
+
+  code,
+  pre,
+  .font-mono {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.goffa-markdown {
+  line-height: 1.65;
+  font-size: 0.95rem;
+}
+
+.goffa-markdown p {
+  margin-top: 0.65rem;
+  margin-bottom: 0.65rem;
+}
+
+.goffa-markdown p:first-child {
+  margin-top: 0;
+}
+
+.goffa-markdown p:last-child {
+  margin-bottom: 0;
+}
+
+.goffa-markdown h1,
+.goffa-markdown h2,
+.goffa-markdown h3,
+.goffa-markdown h4 {
+  font-family: var(--font-display);
+  font-weight: 600;
+  margin-top: 1.25rem;
+  margin-bottom: 0.5rem;
+  line-height: 1.3;
+}
+
+.goffa-markdown h1 { font-size: 1.35rem; }
+.goffa-markdown h2 { font-size: 1.15rem; }
+.goffa-markdown h3 { font-size: 1.02rem; }
+
+.goffa-markdown ul,
+.goffa-markdown ol {
+  margin-top: 0.5rem;
+  margin-bottom: 0.75rem;
+  padding-left: 1.4rem;
+}
+
+.goffa-markdown ul {
+  list-style-type: disc;
+}
+
+.goffa-markdown ol {
+  list-style-type: decimal;
+}
+
+.goffa-markdown li {
+  margin-top: 0.25rem;
+  margin-bottom: 0.25rem;
+}
+
+.goffa-markdown blockquote {
+  margin: 0.75rem 0;
+  padding: 0.65rem 1rem;
+  border-radius: 0.5rem;
+  border: 1px solid rgba(120, 120, 120, 0.22);
+  background: rgba(120, 120, 120, 0.05);
+}
+
+.goffa-markdown table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.85rem 0;
+  font-size: 0.875rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.goffa-markdown th,
+.goffa-markdown td {
+  border: 1px solid rgba(120, 120, 120, 0.22);
+  padding: 0.45rem 0.65rem;
+  text-align: left;
+}
+
+.goffa-markdown th {
+  font-weight: 600;
+  background: rgba(120, 120, 120, 0.06);
+}
+
+.goffa-markdown a {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

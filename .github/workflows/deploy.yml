@@ -1,0 +1,170 @@
+name: Build, Verify & Deploy Goffa AI
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  pull_request:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: goffa-ai-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify-and-build:
+    name: Build, Typecheck & Production Smoke Test
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund || npm install --no-audit --no-fund
+
+      - name: TypeScript typecheck
+        run: npm run lint
+
+      - name: Build production frontend bundle
+        run: npm run build
+
+      - name: Smoke test production server
+        env:
+          NODE_ENV: production
+          PORT: 3000
+        run: |
+          npm run start > /tmp/goffa-server.log 2>&1 &
+          SERVER_PID=$!
+          cleanup() {
+            kill "$SERVER_PID" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+
+          for i in $(seq 1 25); do
+            if curl -fsS http://127.0.0.1:3000/api/health; then
+              echo ""
+              curl -fsSI http://127.0.0.1:3000/ | head -n 10
+              exit 0
+            fi
+            sleep 1
+          done
+
+          cat /tmp/goffa-server.log
+          exit 1
+
+      - name: Upload built dist artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: goffa-ai-dist
+          path: |
+            dist
+            package.json
+            server.ts
+          retention-days: 7
+
+  publish-container:
+    name: Publish Container Image (GHCR)
+    needs: verify-and-build
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    outputs:
+      image: ${{ steps.meta.outputs.image }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Compute lowercase image name
+        id: meta
+        run: |
+          REPO_LOWER=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
+          echo "image=ghcr.io/${REPO_LOWER}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push Docker image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: |
+            ${{ steps.meta.outputs.image }}:latest
+            ${{ steps.meta.outputs.image }}:${{ github.sha }}
+
+  deploy-cloud:
+    name: Deploy to Cloud / Webhook (Optional Targets)
+    needs: publish-container
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    env:
+      DEPLOY_WEBHOOK_URL: ${{ secrets.DEPLOY_WEBHOOK_URL }}
+      GCP_SA_KEY: ${{ secrets.GCP_SA_KEY }}
+      GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+      CLOUD_RUN_SERVICE: ${{ vars.CLOUD_RUN_SERVICE || 'goffa-ai' }}
+      CLOUD_RUN_REGION: ${{ vars.CLOUD_RUN_REGION || 'asia-southeast1' }}
+
+    steps:
+      - name: Trigger Render / Railway / Custom Deploy Webhook
+        if: env.DEPLOY_WEBHOOK_URL != ''
+        run: |
+          curl -fsSL -X POST "$DEPLOY_WEBHOOK_URL"
+          echo "Deploy webhook triggered successfully."
+
+      - name: Authenticate with Google Cloud
+        if: env.GCP_SA_KEY != '' && env.GCP_PROJECT_ID != ''
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+
+      - name: Deploy container to Google Cloud Run
+        if: env.GCP_SA_KEY != '' && env.GCP_PROJECT_ID != ''
+        uses: google-github-actions/deploy-cloudrun@v2
+        with:
+          service: ${{ env.CLOUD_RUN_SERVICE }}
+          region: ${{ env.CLOUD_RUN_REGION }}
+          image: ${{ needs.publish-container.outputs.image }}:${{ github.sha }}
+          flags: '--allow-unauthenticated --port=3000'
+
+      - name: Write Deployment Summary
+        run: |
+          {
+            echo "## Goffa AI (Goffa 1.0) Deployment Status"
+            echo ""
+            echo "**System Attribution:** © مشارک الاگوش سسٹم ® | Windows 11 Canonical"
+            echo ""
+            echo "- **Build & Typecheck:** Passed"
+            echo "- **Production Health Check:** Verified"
+            echo "- **Container Image:** \`${{ needs.publish-container.outputs.image }}:latest\`"
+            if [ -n "$DEPLOY_WEBHOOK_URL" ]; then
+              echo "- **Webhook Deploy:** Triggered"
+            fi
+            if [ -n "$GCP_SA_KEY" ] && [ -n "$GCP_PROJECT_ID" ]; then
+              echo "- **Google Cloud Run:** Deployed to \`$CLOUD_RUN_SERVICE\` ($CLOUD_RUN_REGION)"
+            fi
+            if [ -z "$DEPLOY_WEBHOOK_URL" ] && [ -z "$GCP_SA_KEY" ]; then
+              echo "- **Next Step:** Run \`docker run -p 3000:3000 ${{ needs.publish-container.outputs.image }}:latest\` anywhere, connect \`render.yaml\` on Render, or add \`DEPLOY_WEBHOOK_URL\` / \`GCP_SA_KEY\` in Repository Secrets for automatic live deployment."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

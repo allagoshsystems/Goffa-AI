@@ -1,0 +1,6 @@
+{
+  "name": "Goffa 1.0",
+  "description": "Free multimodal AI studio for clear image generation, visual analysis, coding, and terminal workspace automation.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
