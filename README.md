@@ -84,15 +84,12 @@ git remote add origin https://github.com/<YOUR_USERNAME>/<YOUR_REPO>.git
 git push -u origin main
 ```
 
-### 2. Automatic GitHub Actions Workflow
+### 2. Free Website Deployment on GitHub Pages (`username.github.io`)
 Every push to `main` / `master` (or manual run from the **Actions** tab) automatically:
-1. Installs dependencies, runs TypeScript validation (`npm run lint`), and builds the production bundle (`npm run build`).
-2. Starts the production server on port `3000` and verifies `GET /api/health` and `Permissions-Policy: microphone=(self)`.
-3. Builds and publishes the ready-to-run Docker container image to **GitHub Container Registry (`ghcr.io/<your-username>/<your-repo>:latest`)** automatically using the built-in `GITHUB_TOKEN`.
-4. Deploys automatically to your cloud target if configured in **Settings → Secrets and variables → Actions**:
-   - **Render / Railway / Custom Webhook:** Add `DEPLOY_WEBHOOK_URL` secret.
-   - **Google Cloud Run:** Add `GCP_SA_KEY` and `GCP_PROJECT_ID` secrets (optional variables: `CLOUD_RUN_SERVICE`, `CLOUD_RUN_REGION`).
-   - **One-Click Render Blueprint:** Connect this GitHub repo in Render — `render.yaml` configures Docker build + `/api/health` automatically.
+1. Installs dependencies cleanly, checks TypeScript (`npm run lint`), and builds the frontend bundle (`npm run build`).
+2. Verifies the app bundle and health checks.
+3. Publishes your **100% Free Live Website** automatically to **`https://<your-username>.github.io/<your-repo>/`** using **GitHub Pages** (`actions/deploy-pages@v4`) with zero paid hosting required.
+4. *(One-time GitHub repo check, if needed)*: In your GitHub repo go to **Settings → Pages → Source** and make sure **GitHub Actions** is selected.
 
 ---
 

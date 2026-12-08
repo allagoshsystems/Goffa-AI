@@ -1,4 +1,4 @@
-name: Build, Verify & Deploy Goffa AI
+name: Build & Deploy Goffa AI (Free GitHub Pages)
 
 on:
   push:
@@ -13,15 +13,17 @@ on:
 
 permissions:
   contents: read
+  pages: write
+  id-token: write
   packages: write
 
 concurrency:
-  group: goffa-ai-${{ github.ref }}
-  cancel-in-progress: true
+  group: pages-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   verify-and-build:
-    name: Build, Typecheck & Production Smoke Test
+    name: Build, Typecheck & Verify Goffa AI
     runs-on: ubuntu-latest
 
     steps:
@@ -39,10 +41,10 @@ jobs:
       - name: TypeScript typecheck
         run: npm run lint
 
-      - name: Build production frontend bundle
+      - name: Build website bundle for GitHub Pages
         run: npm run build
 
-      - name: Smoke test production server
+      - name: Smoke test full-stack server
         env:
           NODE_ENV: production
           PORT: 3000
@@ -66,23 +68,61 @@ jobs:
           cat /tmp/goffa-server.log
           exit 1
 
-      - name: Upload built dist artifact
+      - name: Add GitHub Pages SPA 404 fallback
+        run: cp dist/index.html dist/404.html
+
+      - name: Upload GitHub Pages build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: goffa-ai-dist
-          path: |
-            dist
-            package.json
-            server.ts
+          name: goffa-pages-dist
+          path: dist
           retention-days: 7
 
-  publish-container:
-    name: Publish Container Image (GHCR)
+  deploy-pages:
+    name: Deploy Free Website to GitHub Pages
     needs: verify-and-build
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
-    outputs:
-      image: ${{ steps.meta.outputs.image }}
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
+      - name: Download built website
+        uses: actions/download-artifact@v4
+        with:
+          name: goffa-pages-dist
+          path: ./pages-dist
+
+      - name: Setup GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages deployment bundle
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: ./pages-dist
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
+
+      - name: Write Free Website Summary
+        run: |
+          {
+            echo "## Goffa AI (Goffa 1.0) Live on Free GitHub Pages!"
+            echo ""
+            echo "**System Attribution:** © مشارک الاگوش سسٹم ® | Windows 11 Canonical"
+            echo ""
+            echo "- **Live Website URL:** ${{ steps.deployment.outputs.page_url }}"
+            echo "- **Hosting Cost:** $0 (Free GitHub Pages)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  publish-container:
+    name: Optional Free Container Image (GHCR)
+    needs: verify-and-build
+    if: github.event_name != 'pull_request'
+    continue-on-error: true
+    runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
@@ -112,58 +152,3 @@ jobs:
           tags: |
             ${{ steps.meta.outputs.image }}:latest
             ${{ steps.meta.outputs.image }}:${{ github.sha }}
-
-  deploy-cloud:
-    name: Deploy to Cloud / Webhook (Optional Targets)
-    needs: publish-container
-    if: github.event_name != 'pull_request'
-    runs-on: ubuntu-latest
-    env:
-      DEPLOY_WEBHOOK_URL: ${{ secrets.DEPLOY_WEBHOOK_URL }}
-      GCP_SA_KEY: ${{ secrets.GCP_SA_KEY }}
-      GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
-      CLOUD_RUN_SERVICE: ${{ vars.CLOUD_RUN_SERVICE || 'goffa-ai' }}
-      CLOUD_RUN_REGION: ${{ vars.CLOUD_RUN_REGION || 'asia-southeast1' }}
-
-    steps:
-      - name: Trigger Render / Railway / Custom Deploy Webhook
-        if: env.DEPLOY_WEBHOOK_URL != ''
-        run: |
-          curl -fsSL -X POST "$DEPLOY_WEBHOOK_URL"
-          echo "Deploy webhook triggered successfully."
-
-      - name: Authenticate with Google Cloud
-        if: env.GCP_SA_KEY != '' && env.GCP_PROJECT_ID != ''
-        uses: google-github-actions/auth@v2
-        with:
-          credentials_json: ${{ secrets.GCP_SA_KEY }}
-
-      - name: Deploy container to Google Cloud Run
-        if: env.GCP_SA_KEY != '' && env.GCP_PROJECT_ID != ''
-        uses: google-github-actions/deploy-cloudrun@v2
-        with:
-          service: ${{ env.CLOUD_RUN_SERVICE }}
-          region: ${{ env.CLOUD_RUN_REGION }}
-          image: ${{ needs.publish-container.outputs.image }}:${{ github.sha }}
-          flags: '--allow-unauthenticated --port=3000'
-
-      - name: Write Deployment Summary
-        run: |
-          {
-            echo "## Goffa AI (Goffa 1.0) Deployment Status"
-            echo ""
-            echo "**System Attribution:** © مشارک الاگوش سسٹم ® | Windows 11 Canonical"
-            echo ""
-            echo "- **Build & Typecheck:** Passed"
-            echo "- **Production Health Check:** Verified"
-            echo "- **Container Image:** \`${{ needs.publish-container.outputs.image }}:latest\`"
-            if [ -n "$DEPLOY_WEBHOOK_URL" ]; then
-              echo "- **Webhook Deploy:** Triggered"
-            fi
-            if [ -n "$GCP_SA_KEY" ] && [ -n "$GCP_PROJECT_ID" ]; then
-              echo "- **Google Cloud Run:** Deployed to \`$CLOUD_RUN_SERVICE\` ($CLOUD_RUN_REGION)"
-            fi
-            if [ -z "$DEPLOY_WEBHOOK_URL" ] && [ -z "$GCP_SA_KEY" ]; then
-              echo "- **Next Step:** Run \`docker run -p 3000:3000 ${{ needs.publish-container.outputs.image }}:latest\` anywhere, connect \`render.yaml\` on Render, or add \`DEPLOY_WEBHOOK_URL\` / \`GCP_SA_KEY\` in Repository Secrets for automatic live deployment."
-            fi
-          } >> "$GITHUB_STEP_SUMMARY"

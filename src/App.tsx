@@ -344,6 +344,9 @@ export default function App() {
   voiceLangRef.current = voiceLang;
   const memoriesRef = useRef(memories);
   memoriesRef.current = memories;
+  const backendAvailableRef = useRef<boolean | null>(
+    typeof window !== 'undefined' && window.location.hostname.endsWith('.github.io') ? false : null
+  );
 
   const activeConversation = useMemo(
     () => conversations.find((c) => c.id === activeId) || conversations[0],
@@ -371,6 +374,7 @@ export default function App() {
   }, [isDark]);
 
   const refreshWorkspace = useCallback(async () => {
+    if (backendAvailableRef.current === false) return;
     try {
       const res = await fetch('/api/workspace/files');
       if (!res.ok) return;
@@ -388,6 +392,7 @@ export default function App() {
   }, []);
 
   const refreshDevServers = useCallback(async () => {
+    if (backendAvailableRef.current === false) return;
     try {
       const res = await fetch('/api/devserver/list');
       if (!res.ok) return;
@@ -399,6 +404,7 @@ export default function App() {
   }, []);
 
   const syncMemoriesFromServer = useCallback(async () => {
+    if (backendAvailableRef.current === false) return;
     try {
       const res = await fetch('/api/memory');
       if (!res.ok) return;
@@ -429,19 +435,31 @@ export default function App() {
 
   useEffect(() => {
     let active = true;
-    fetch('/api/models')
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data: { models?: GoffaModel[] } | null) => {
-        if (active && data?.models && Array.isArray(data.models) && data.models.length > 0) {
-          setModels(data.models);
-        }
-      })
-      .catch(() => {
-        // fallback models already loaded
-      });
-    void refreshWorkspace();
-    void refreshDevServers();
-    void syncMemoriesFromServer();
+    const init = async () => {
+      if (backendAvailableRef.current === false) return;
+      try {
+        const hRes = await fetch('/api/health', { signal: AbortSignal.timeout(2500) });
+        const ct = hRes.headers.get('content-type') || '';
+        const hasApi = hRes.ok && ct.includes('application/json');
+        backendAvailableRef.current = hasApi;
+        if (!hasApi || !active) return;
+
+        fetch('/api/models')
+          .then((res) => (res.ok ? res.json() : null))
+          .then((data: { models?: GoffaModel[] } | null) => {
+            if (active && data?.models && Array.isArray(data.models) && data.models.length > 0) {
+              setModels(data.models);
+            }
+          })
+          .catch(() => {});
+        void refreshWorkspace();
+        void refreshDevServers();
+        void syncMemoriesFromServer();
+      } catch {
+        backendAvailableRef.current = false;
+      }
+    };
+    void init();
     return () => {
       active = false;
     };
@@ -465,6 +483,7 @@ export default function App() {
 
   // Keep running dev server status & logs synced when in IDE
   useEffect(() => {
+    if (backendAvailableRef.current === false) return;
     if (activeTab !== 'ide' && devServers.length === 0) return;
     const timer = setInterval(() => {
       void refreshDevServers();
@@ -532,13 +551,40 @@ export default function App() {
 
   const handleWriteWorkspaceFile = useCallback(
     async (filePath: string, content: string, encoding: 'utf8' | 'base64' = 'utf8') => {
+      const applyLocalEntry = () => {
+        const size = new Blob([content]).size;
+        setWorkspaceFiles((prev) => {
+          const filtered = prev.filter((f) => f.path !== filePath);
+          const next: WorkspaceFileEntry[] = [
+            ...filtered,
+            {
+              path: filePath,
+              size,
+              updatedAt: Date.now(),
+              isZip: filePath.endsWith('.zip'),
+              isIso: filePath.endsWith('.iso'),
+            },
+          ];
+          setWorkspaceBytes(next.reduce((sum, f) => sum + f.size, 0));
+          return next;
+        });
+      };
+
+      if (backendAvailableRef.current === false) {
+        applyLocalEntry();
+        return;
+      }
+
       try {
         const res = await fetch('/api/workspace/file', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ path: filePath, content, encoding }),
         });
-        if (!res.ok) return;
+        if (!res.ok) {
+          applyLocalEntry();
+          return;
+        }
         const data = (await res.json()) as {
           files: WorkspaceFileEntry[];
           totalBytes: number;
@@ -559,7 +605,7 @@ export default function App() {
           },
         ]);
       } catch {
-        // ignore
+        applyLocalEntry();
       }
     },
     []
@@ -954,37 +1000,68 @@ export default function App() {
 
   const handleAddMemory = useCallback(
     async (text: string, category: MemoryFact['category']) => {
-      const res = await fetch('/api/memory', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text, category }),
-      });
-      if (res.ok) {
-        const data = (await res.json()) as { memories?: MemoryFact[] };
-        if (Array.isArray(data.memories)) setMemories(data.memories);
+      const clean = text.trim().slice(0, 260);
+      if (!clean) return;
+      if (backendAvailableRef.current !== false) {
+        try {
+          const res = await fetch('/api/memory', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ text: clean, category }),
+          });
+          if (res.ok) {
+            const data = (await res.json()) as { memories?: MemoryFact[] };
+            if (Array.isArray(data.memories)) {
+              setMemories(data.memories);
+              return;
+            }
+          }
+        } catch {
+          // fall through to local memory save
+        }
       }
+      setMemories((prev) => {
+        if (prev.some((m) => m.text.toLowerCase() === clean.toLowerCase())) return prev;
+        const now = Date.now();
+        return [{ id: uid('mem'), text: clean, category, createdAt: now, updatedAt: now }, ...prev].slice(0, 40);
+      });
     },
     []
   );
 
   const handleDeleteMemory = useCallback(async (id: string) => {
-    const res = await fetch(`/api/memory/${encodeURIComponent(id)}`, {
-      method: 'DELETE',
-    });
-    if (res.ok) {
-      const data = (await res.json()) as { memories?: MemoryFact[] };
-      if (Array.isArray(data.memories)) setMemories(data.memories);
+    if (backendAvailableRef.current !== false) {
+      try {
+        const res = await fetch(`/api/memory/${encodeURIComponent(id)}`, {
+          method: 'DELETE',
+        });
+        if (res.ok) {
+          const data = (await res.json()) as { memories?: MemoryFact[] };
+          if (Array.isArray(data.memories)) {
+            setMemories(data.memories);
+            return;
+          }
+        }
+      } catch {
+        // fall through to local delete
+      }
     }
+    setMemories((prev) => prev.filter((m) => m.id !== id));
   }, []);
 
   const handleClearMemories = useCallback(async () => {
-    const res = await fetch('/api/memory', { method: 'DELETE' });
-    if (res.ok) {
-      setMemories([]);
+    if (backendAvailableRef.current !== false) {
+      try {
+        await fetch('/api/memory', { method: 'DELETE' });
+      } catch {
+        // ignore
+      }
     }
+    setMemories([]);
   }, []);
 
   const handleRefreshSession = useCallback(async () => {
+    if (backendAvailableRef.current === false) return;
     await fetch('/api/session/refresh', { method: 'POST' }).catch(() => {});
   }, []);
 
@@ -1060,9 +1137,142 @@ export default function App() {
 
     const tryClientDirectFallback = async (sigOverride?: AbortSignal): Promise<boolean> => {
       const baseSignal = sigOverride || directCtrl.signal;
-      if (controller.signal.aborted || baseSignal.aborted || generateImageFlag || hasServerWon()) {
+      if (controller.signal.aborted || baseSignal.aborted || hasServerWon()) {
         return false;
       }
+
+      const lastUserText =
+        [...recentMessages].reverse().find((m) => m.role === 'user')?.text?.trim() || '';
+
+      const wantsDirectImageGen = Boolean(
+        generateImageFlag ||
+          /\b(generate|create|draw|make|paint|render|design)\b.{0,30}\b(image|picture|photo|artwork|logo|illustration|wallpaper|portrait)\b/i.test(
+            lastUserText
+          ) ||
+          /(تصویر\s*(بنا|تیار|جنریٹ|بنانا)|تस्वीर|इमेज\s*बना)/i.test(lastUserText)
+      );
+
+      // Static/Browser Image Generation support (works directly on GitHub Pages)
+      if (wantsDirectImageGen && lastUserText) {
+        const cleanPrompt = lastUserText
+          .replace(/^(please\s+)?(generate|create|draw|make|paint|render)\s+(an?\s+)?(image|picture|photo|artwork)\s+(of|for)?\s*/i, '')
+          .trim() || lastUserText;
+        const imgId = `gen_${Date.now()}`;
+        try {
+          if (!claimWinner('client')) return false;
+          hadImage = true;
+          setLivePhase('generating_image');
+          setLivePhaseLabel('Creating clear 1024×1024 image...');
+          updateConversation(convId, (c) => ({
+            ...c,
+            updatedAt: Date.now(),
+            messages: c.messages.map((m) =>
+              m.id === assistantMsgId
+                ? {
+                    ...m,
+                    statusPhase: 'generating_image',
+                    statusLabel: 'Creating clear 1024×1024 image...',
+                    generatedImages: [{ id: imgId, status: 'pending', prompt: cleanPrompt }],
+                  }
+                : m
+            ),
+          }));
+
+          const seed = Math.floor(Math.random() * 100000);
+          const url = `https://image.pollinations.ai/prompt/${encodeURIComponent(
+            `${cleanPrompt}, high clarity, crisp lighting, ultra-detailed`
+          )}?width=1024&height=1024&model=flux&nologo=true&seed=${seed}`;
+          const imgRes = await fetch(url, { signal: AbortSignal.timeout(22000) });
+          let dataUrl = url;
+          if (imgRes.ok) {
+            const blob = await imgRes.blob();
+            dataUrl = await new Promise<string>((resolve) => {
+              const fr = new FileReader();
+              fr.onloadend = () => resolve(typeof fr.result === 'string' ? fr.result : url);
+              fr.onerror = () => resolve(url);
+              fr.readAsDataURL(blob);
+            });
+          }
+          const caption = `Here is your clear generated image for: **${cleanPrompt}**`;
+          accumulatedText = caption;
+          setLivePhase('idle');
+          updateConversation(convId, (c) => ({
+            ...c,
+            updatedAt: Date.now(),
+            messages: c.messages.map((m) =>
+              m.id === assistantMsgId
+                ? {
+                    ...m,
+                    error: undefined,
+                    statusPhase: 'idle',
+                    isStreaming: false,
+                    text: caption,
+                    generatedImages: [
+                      {
+                        id: imgId,
+                        status: 'success',
+                        prompt: cleanPrompt,
+                        dataUrl,
+                        width: 1024,
+                        height: 1024,
+                        format: 'jpeg',
+                      },
+                    ],
+                  }
+                : m
+            ),
+          }));
+          return true;
+        } catch {
+          // Fall through cleanly if image fetch aborted
+        }
+      }
+
+      // Optional browser-CORS Web Search when webSearchFlag is requested without backend
+      let browserSearchContext = '';
+      if (webSearchFlag && lastUserText && backendAvailableRef.current === false) {
+        try {
+          setLivePhase('checking');
+          setLivePhaseLabel('Checking live web...');
+          const collectedSources: SearchSource[] = [];
+          const cleanQ = lastUserText.replace(/[?!.۔؟]+/g, ' ').trim().slice(0, 120);
+          const wikiRes = await fetch(
+            `https://en.wikipedia.org/w/api.php?action=query&list=search&format=json&origin=*&utf8=1&srlimit=4&srsearch=${encodeURIComponent(
+              cleanQ
+            )}`,
+            { signal: AbortSignal.timeout(2000) }
+          );
+          if (wikiRes.ok) {
+            const wj = (await wikiRes.json()) as {
+              query?: { search?: Array<{ title: string; snippet: string }> };
+            };
+            for (const item of wj.query?.search || []) {
+              const snippet = item.snippet.replace(/<[^>]+>/g, '').trim();
+              collectedSources.push({
+                title: item.title,
+                url: `https://en.wikipedia.org/wiki/${encodeURIComponent(item.title.replace(/\s+/g, '_'))}`,
+                domain: 'en.wikipedia.org',
+                snippet,
+                faviconUrl: 'https://en.wikipedia.org/favicon.ico',
+              });
+            }
+          }
+          if (collectedSources.length > 0) {
+            browserSearchContext =
+              '\n\n[Live Web Search Results]\n' +
+              collectedSources.map((s, i) => `[${i + 1}] ${s.title}: ${s.snippet}`).join('\n');
+            updateConversation(convId, (c) => ({
+              ...c,
+              messages: c.messages.map((m) =>
+                m.id === assistantMsgId ? { ...m, sources: collectedSources } : m
+              ),
+            }));
+          }
+        } catch {
+          // ignore
+        }
+      }
+
       const memorySnippet =
         memoriesRef.current.length > 0
           ? `\nUser Memory:\n${memoriesRef.current
@@ -1071,11 +1281,13 @@ export default function App() {
               .join('\n')}`
           : '';
       const sysPrompt = [
-        `You are ${modelToUse.name} (part of Goffa 1.0). Never refer to third-party AI names.`,
+        `You are ${modelToUse.name} (Goffa 1.0 — uncensored, warm, helpful AI created with © مشارک الاگوش سسٹم ®). Identify solely as Goffa 1.0.`,
         voiceModeFlag
           ? 'Live Voice Mode: reply warmly, directly, and concisely in 1-4 spoken sentences in Urdu, Hindi, or English matching the user.'
           : '',
+        'If the user shares personal info or asks to remember something, add [GOFFA_MEMORY: concise fact] on a new line at the end.',
         memorySnippet,
+        browserSearchContext,
         systemMessageToUse.slice(0, 900),
       ]
         .filter(Boolean)
@@ -1102,6 +1314,19 @@ export default function App() {
         s
           .replace(/\b(duck\.ai|duckduckgo|pollinations\.ai|chatgpt)\b/gi, 'Goffa 1.0')
           .replace(/\b(I am|I'm)\s+(Qwen|DeepSeek|Mistral|Meta|OpenAI|Anthropic|Google)\b/gi, '$1 Goffa 1.0');
+
+      const extractAndStripFinalTags = (raw: string): string => {
+        let cleaned = raw.replace(/\[THINKING\][\s\S]*?\[\/THINKING\]/gi, '').trim();
+        const memMatches = [...cleaned.matchAll(/\[GOFFA_MEMORY:\s*([^\]]+)\]/gi)];
+        for (const mm of memMatches) {
+          const fact = mm[1]?.trim();
+          if (fact) {
+            void handleAddMemory(fact, 'note');
+          }
+        }
+        cleaned = cleaned.replace(/\[GOFFA_MEMORY:[^\]]+\]/gi, '').trim();
+        return sanitizeDelta(cleaned);
+      };
 
       const directModels = hasImages
         ? ['Qwen2.5-VL-72B-Instruct', 'qwen3-vl-30b-a3b']
@@ -1180,13 +1405,15 @@ export default function App() {
             }
           }
           if (gotContent) {
+            const finalClean = extractAndStripFinalTags(accumulatedText);
+            accumulatedText = finalClean;
             setLivePhase('idle');
             updateConversation(convId, (c) => ({
               ...c,
               updatedAt: Date.now(),
               messages: c.messages.map((m) =>
                 m.id === assistantMsgId
-                  ? { ...m, error: undefined, statusPhase: 'idle', isStreaming: false }
+                  ? { ...m, error: undefined, statusPhase: 'idle', isStreaming: false, text: finalClean }
                   : m
               ),
             }));
@@ -1218,7 +1445,8 @@ export default function App() {
           });
           if (pr.ok && !hasServerWon()) {
             const pj = (await pr.json()) as { choices?: Array<{ message?: { content?: string } }> };
-            const txt = sanitizeDelta(pj.choices?.[0]?.message?.content?.trim() || '');
+            const rawTxt = pj.choices?.[0]?.message?.content?.trim() || '';
+            const txt = extractAndStripFinalTags(rawTxt);
             if (txt && !txt.includes('Free limit reached') && claimWinner('client')) {
               accumulatedText = txt;
               setLivePhase('idle');
@@ -1232,6 +1460,67 @@ export default function App() {
                 ),
               }));
               return true;
+            }
+          }
+        } catch {
+          // ignore
+        }
+      }
+
+      // Tertiary browser-side CORS safety net via anonymous distributed inference
+      if (!hasImages && !controller.signal.aborted && !baseSignal.aborted && !hasServerWon()) {
+        try {
+          const promptLines = [
+            `<|im_start|>system\n${sysPrompt.slice(0, 1200)}<|im_end|>`,
+            ...recentMessages.slice(-6).map((m) => `<|im_start|>${m.role}\n${m.text || ''}<|im_end|>`),
+            '<|im_start|>assistant\n',
+          ];
+          const subRes = await fetch('https://aihorde.net/api/v2/generate/text/async', {
+            method: 'POST',
+            signal: AbortSignal.timeout(3500),
+            headers: { 'Content-Type': 'application/json', apikey: '0000000000' },
+            body: JSON.stringify({
+              prompt: promptLines.join('\n'),
+              models: ['koboldcpp/L3-8B-Stheno-v3.2-Q8_0', 'koboldcpp/Rocinante-X-12B', 'koboldcpp/Apertus-v1.5-8B'],
+              params: { max_context_length: 2048, max_length: voiceModeFlag ? 180 : 380, temperature: 0.7, stop_sequence: ['<|im_end|>', '<|im_start|>'] },
+            }),
+          });
+          if (subRes.ok) {
+            const sj = (await subRes.json()) as { id?: string };
+            if (sj.id) {
+              for (let poll = 0; poll < 12; poll++) {
+                if (controller.signal.aborted || baseSignal.aborted || hasServerWon()) return false;
+                await new Promise((r) => setTimeout(r, 450));
+                const st = await fetch(`https://aihorde.net/api/v2/generate/text/status/${sj.id}`, {
+                  signal: AbortSignal.timeout(2500),
+                });
+                if (!st.ok) continue;
+                const sj2 = (await st.json()) as {
+                  done?: boolean;
+                  faulted?: boolean;
+                  generations?: Array<{ text?: string }>;
+                };
+                if (sj2.faulted) break;
+                if (sj2.done) {
+                  const rawH = (sj2.generations?.[0]?.text || '').replace(/<\|im_end\|>[\s\S]*$/g, '').trim();
+                  const cleanH = extractAndStripFinalTags(rawH);
+                  if (cleanH && claimWinner('client')) {
+                    accumulatedText = cleanH;
+                    setLivePhase('idle');
+                    updateConversation(convId, (c) => ({
+                      ...c,
+                      updatedAt: Date.now(),
+                      messages: c.messages.map((m) =>
+                        m.id === assistantMsgId
+                          ? { ...m, error: undefined, statusPhase: 'idle', isStreaming: false, text: cleanH }
+                          : m
+                      ),
+                    }));
+                    return true;
+                  }
+                  break;
+                }
+              }
             }
           }
         } catch {
@@ -1374,6 +1663,30 @@ export default function App() {
     let hedgeTimer: number | null = null;
     let directPromise: Promise<boolean> | null = null;
 
+    if (backendAvailableRef.current === false) {
+      try {
+        const directOk = await tryClientDirectFallback(directCtrl.signal);
+        if (directOk && accumulatedText) {
+          await runParsedWorkspaceActions(accumulatedText);
+        } else if (!directOk && !accumulatedText && !hadImage && !controller.signal.aborted) {
+          updateConversation(convId, (c) => ({
+            ...c,
+            messages: c.messages.map((m) =>
+              m.id === assistantMsgId
+                ? { ...m, isStreaming: false, error: 'Engine momentarily busy. Please tap Retry.' }
+                : m
+            ),
+          }));
+        }
+      } finally {
+        controller.signal.removeEventListener('abort', onParentAbort);
+        window.clearInterval(watchdog);
+        setLivePhase('idle');
+        setIsStreaming(false);
+      }
+      return;
+    }
+
     if (!webSearchFlag && !generateImageFlag) {
       hedgeTimer = window.setTimeout(() => {
         if (!raceState.winner && !controller.signal.aborted) {
@@ -1410,6 +1723,9 @@ export default function App() {
       });
 
       if (!res.ok || !res.body) {
+        if (res.status === 404 || res.status === 405) {
+          backendAvailableRef.current = false;
+        }
         if (hedgeTimer !== null) {
           window.clearTimeout(hedgeTimer);
           hedgeTimer = null;

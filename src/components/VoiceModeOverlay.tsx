@@ -174,6 +174,9 @@ export function VoiceModeOverlay({
   const spokenMsgIdRef = useRef<string | null>(null);
   const spokenLengthRef = useRef(0);
   const spokenCueRef = useRef<string | null>(null);
+  const ttsEndpointAvailableRef = useRef(
+    typeof window !== 'undefined' && window.location.hostname.endsWith('.github.io') ? false : true
+  );
 
   const isStreamingRef = useRef(isStreaming);
   const handsFreeRef = useRef(handsFree);
@@ -281,12 +284,18 @@ export function VoiceModeOverlay({
   const startRecognitionRef = useRef<(fromGesture?: boolean) => Promise<void>>(async () => {});
 
   const fetchTtsBlob = useCallback((text: string): Promise<Blob> => {
+    if (!ttsEndpointAvailableRef.current) {
+      return Promise.reject(new Error('Static host TTS fallback'));
+    }
     return fetch('/api/voice/tts', {
       method: 'POST',
       signal: AbortSignal.timeout(4500),
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ text, lang: voiceLangRef.current }),
     }).then((res) => {
+      if (res.status === 404 || res.status === 405) {
+        ttsEndpointAvailableRef.current = false;
+      }
       if (!res.ok) throw new Error('TTS request failed');
       return res.blob();
     });
@@ -358,8 +367,15 @@ export function VoiceModeOverlay({
       if (typeof window !== 'undefined' && 'speechSynthesis' in window && isOpenRef.current) {
         try {
           const utter = new SpeechSynthesisUtterance(nextItem.text);
-          utter.lang = detectClientLang(nextItem.text, voiceLangRef.current);
+          const targetLang = detectClientLang(nextItem.text, voiceLangRef.current);
+          utter.lang = targetLang;
           utter.rate = speedRef.current;
+          const voices = window.speechSynthesis.getVoices?.() || [];
+          const langPrefix = targetLang.slice(0, 2).toLowerCase();
+          const matchedVoice =
+            voices.find((v) => v.lang.toLowerCase() === targetLang.toLowerCase()) ||
+            voices.find((v) => v.lang.toLowerCase().startsWith(langPrefix));
+          if (matchedVoice) utter.voice = matchedVoice;
           utter.onend = finishItem;
           utter.onerror = finishItem;
           window.speechSynthesis.speak(utter);
